@@ -8,37 +8,36 @@ import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.math.max
 
-class PseudoForestLayout<V, E, P : IPoint<P>, S : ISize<S>>(
+class PseudoForestLayout<V, E>(
     graph: IGraph<V, E>,
     var horizontalMargin: Float,
     var disjoinXMargin: Float,
     var interLayer: Float,
-    val pointZero: P, val sizeZero: S,
-    vertexSize: (V) -> VertexSize<P, S>
-) : ILayout<V, E, P, S> {
-    data class VertexSize<P : IPoint<P>, S : ISize<S>>(val vertex: S, val labelOffset: P, val labelSize: S) {
-        fun fullSize(): S { // TODO: check the math here
-            val minX = 0 + labelOffset.x()
-            val minY = 0 + labelOffset.y()
-            val maxX = vertex.width() + labelOffset.x() + labelSize.width()
-            val maxY = vertex.height() + labelOffset.y() + labelSize.height()
-            return vertex.copy(
+    vertexSize: (V) -> VertexSize
+) : ILayout<V, E> {
+    data class VertexSize(val vertex: GSize, val labelOffset: GPoint, val labelSize: GSize) {
+        fun fullSize(): GSize { // TODO: check the math here
+            val minX = 0 + labelOffset.x
+            val minY = 0 + labelOffset.y
+            val maxX = vertex.width + labelOffset.x + labelSize.width
+            val maxY = vertex.height + labelOffset.y + labelSize.height
+            return GSize(
                 width = maxX - minX,
                 height = maxY - minY
             )
         }
 
-        fun vCenterInBox(): P { // TODO: check the math here
-            return labelOffset.copy(
-                x = labelOffset.x() + vertex.width() / 2,
-                y = labelOffset.y() + vertex.height() / 2
+        fun vCenterInBox(): GPoint { // TODO: check the math here
+            return GPoint(
+                x = labelOffset.x + vertex.width / 2,
+                y = labelOffset.y + vertex.height / 2
             )
         }
     }
     private var _graph: IGraph<V, E> = graph
-    private val _positions = mutableMapOf<V, P>()
-    private var _vertexSize: (V) -> VertexSize<P, S> = vertexSize
-    private var _boundingBox: S? = null
+    private val _positions = mutableMapOf<V, GPoint>()
+    private var _vertexSize: (V) -> VertexSize = vertexSize
+    private var _boundingBox: GSize? = null
 
     @OptIn(ExperimentalAtomicApi::class)
     private var _lock: AtomicBoolean = AtomicBoolean(false)
@@ -61,7 +60,7 @@ class PseudoForestLayout<V, E, P : IPoint<P>, S : ISize<S>>(
 
     override fun graph(): IGraph<V, E> = _graph
     override fun setGraph(graph: IGraph<V, E>) { locked { _graph = graph } }
-    fun setVertexSize(vertexSize: (V) -> VertexSize<P, S>) { locked { _vertexSize = vertexSize } }
+    fun setVertexSize(vertexSize: (V) -> VertexSize) { locked { _vertexSize = vertexSize } }
 
     // Either a vertex, or a dummy node to break up multi-layer-spanning edges
     private data class Connector<V>(
@@ -120,7 +119,7 @@ class PseudoForestLayout<V, E, P : IPoint<P>, S : ISize<S>>(
             // Assign a layer to each vertex by traversing depth-first and ignoring back-edges.
             val roots = _graph.roots()
             if (roots.isEmpty()) { // Only reachable nodes matter.
-                _boundingBox = sizeZero
+                _boundingBox = GSize(0.0f, 0.0f)
                 return
             }
             val layers = mutableMapOf<V, Pair<Int, MutableSet<V>>>()
@@ -162,10 +161,10 @@ class PseudoForestLayout<V, E, P : IPoint<P>, S : ISize<S>>(
             layers.forEach { (vertex, pair) ->
                 val (layer, _) = pair
                 val size = vertexSizes[vertex]!!
-                layerHeights[layer] = max(layerHeights[layer], size.first.height())
+                layerHeights[layer] = max(layerHeights[layer], size.first.height)
                 if(layer == 0) {
                     // Take into account vertex bounding box offset
-                    val delta = size.second.y()
+                    val delta = size.second.y
                     if(delta < minOffset) minOffset = delta
                     if(delta > maxOffset) maxOffset = delta
                 }
@@ -234,7 +233,7 @@ class PseudoForestLayout<V, E, P : IPoint<P>, S : ISize<S>>(
 
                     layered[i].forEach { v ->
                         v.x.fold({ node ->
-                            val w = vertexSizes[node]!!.first.width()
+                            val w = vertexSizes[node]!!.first.width
                             layerWidths[i] += w + horizontalMargin
                         }) { /* do nothing */ }
                     }
@@ -251,8 +250,8 @@ class PseudoForestLayout<V, E, P : IPoint<P>, S : ISize<S>>(
                     layer.forEach { v ->
                         v.x.fold({ node ->
                             val offset = vertexSizes[node]!!.second
-                            _positions[node] = pointZero.copy(x = currentX + offset.x(), y = layerY[idx] + offset.y())
-                            currentX += vertexSizes[node]!!.first.width() + horizontalMargin
+                            _positions[node] = GPoint(x = currentX + offset.x, y = layerY[idx] + offset.y)
+                            currentX += vertexSizes[node]!!.first.width + horizontalMargin
                         }) { /* do nothing */ }
                     }
                 }
@@ -263,11 +262,11 @@ class PseudoForestLayout<V, E, P : IPoint<P>, S : ISize<S>>(
 
             // Compute the bounding box
             // min x and y are 0
-            _boundingBox = sizeZero.copy(currentXZero - disjoinXMargin, layerY.last() + layerHeights.last() / 2 + offset)
+            _boundingBox = GSize(currentXZero - disjoinXMargin, layerY.last() + layerHeights.last() / 2 + offset)
         }
     }
 
-    override fun location(vertex: V): P {
+    override fun location(vertex: V): GPoint {
         if(vertex !in _graph.vertices()) throw GraphException.vertexNotFound(vertex)
         return _positions[vertex] ?: run {
             compute()
@@ -275,8 +274,8 @@ class PseudoForestLayout<V, E, P : IPoint<P>, S : ISize<S>>(
         }
     }
 
-    override fun freezeAt(vertex: V, point: P) = throw UnsupportedOperationException("PseudoForestLayout does not allow freezing vertices.")
+    override fun freezeAt(vertex: V, point: GPoint) = throw UnsupportedOperationException("PseudoForestLayout does not allow freezing vertices.")
     override fun unfreeze(vertex: V) { /* no-op: cannot freeze vertices */ }
 
-    override fun boundingBox(): S = _boundingBox ?: run { compute(); _boundingBox!! }
+    override fun boundingBox(): GSize = _boundingBox ?: run { compute(); _boundingBox!! }
 }
