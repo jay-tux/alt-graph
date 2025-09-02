@@ -13,12 +13,12 @@ import kotlin.math.sqrt
 class QuadraticEdge<E>(
     var delta: Float = 0.2f,
     var arrowLen: Int = 10,
-    var color: Color = Color.BLACK,
+    var color: (E) -> Color = { Color.BLACK },
     var arrowAngle: Double = Math.PI / 6.0
 ) : IEdgeRenderer<E> {
     override fun drawEdge(g: Graphics2D, from: Point, to: Point, meta: E, offsetFrom: Float, offsetTo: Float) {
         val g2 = g.create() as Graphics2D
-        g2.color = color
+        g2.color = color(meta)
 
         val len = from.distance(to).toFloat()
         val xLen = delta * len

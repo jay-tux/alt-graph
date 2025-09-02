@@ -33,6 +33,7 @@ import kotlin.math.max
  * @property horizontalMargin the horizontal margin between vertices in the same layer
  * @property disjoinXMargin the horizontal margin between disjoint subgraphs
  * @property interLayer the vertical margin between layers
+ * @property ignoreInLayout a function that returns true if an edge should be ignored during layout (but are not inherently back-edges)
  * @property vertexSize a function that returns the size of a vertex, including its label offset
  *
  * @see ILayout
@@ -42,6 +43,7 @@ class PseudoForestLayout<V, E>(
     var horizontalMargin: Float,
     var disjoinXMargin: Float,
     var interLayer: Float,
+    val ignoreInLayout: (E) -> Boolean = { false },
     vertexSize: (V) -> VertexSize
 ) : ILayout<V, E>
 {
@@ -117,53 +119,48 @@ class PseudoForestLayout<V, E>(
      */
     fun setVertexSize(vertexSize: (V) -> VertexSize) { locked { _vertexSize = vertexSize } }
 
-    // Either a vertex, or a dummy node to break up multi-layer-spanning edges
-    private data class Connector<V>(
-        var from: LayeredVertex<V>,
-        var to: LayeredVertex<V>
-    )
-    private data class LayeredVertex<V>(
-        val x: SumType<V, Connector<V>>
-    ) {
-        constructor(x: V): this(x.sum1())
-        constructor(x: Connector<V>): this(x.sum2())
+    private class Conn<V> private constructor(var from: Vert<V>?, var to: Vert<V>?, private val _id: Int) {
+        constructor(from: Vert<V>?, to: Vert<V>?) : this(from, to, _nextId++) {}
 
-        fun same(other: LayeredVertex<V>) = x.fold({ it1 ->
+        override fun equals(other: Any?): Boolean = other is Conn<*> && other._id == _id
+        override fun hashCode(): Int = _id.hashCode()
+
+        companion object {
+            private var _nextId = 0
+        }
+    }
+    private class Vert<V>(val x: SumType<V, Conn<V>>) {
+        constructor(x: V): this(x.sum1())
+        constructor(x: Conn<V>): this(x.sum2())
+
+        fun same(other: Vert<V>) = x.fold({ it1 ->
             other.x.fold({ it2 -> it1 == it2 }) { false }
         }) { it1 ->
-            other.x.fold({ false }) { it2 -> it1.from == it2.from && it1.to == it2.to }
+            other.x.fold({ false }) { it2 -> it1 == it2 }
         }
 
-        // true is this is a direct parent of the other vertex/connector
-        fun directParentOf(other: LayeredVertex<V>, graph: IGraph<V, *>): Boolean =
-            x.fold({ xx ->
-                // x is a vertex
-                other.x.fold({
-                    // other is a vertex
-                    graph.xToY(xx, it) != null
-                }) {
-                    // other is a connector
-                    it.from.same(this)
-                }
-            }) { xx ->
-                // x is a connector -> we need to connect to other
-                xx.to.same(other)
+        fun directParentOf(other: Vert<V>, graph: IGraph<V, *>): Boolean = x.fold({ it1 ->
+            other.x.fold({ it2 -> graph.xToY(it1, it2) != null }) { it2 ->
+                it2.from == this
             }
-    }
-    private data class PreConnector<V>(
-        var x: SumType<LayeredVertex<V>, PreConnector<V>>?,
-        var y: SumType<LayeredVertex<V>, PreConnector<V>>?
-    )
-    private fun realVertex(v: V) = LayeredVertex(v.sum1())
-    private fun buildChain(from: V, to: V, layerF: Int, layerT: Int): List<LayeredVertex<V>> {
-        val chain = mutableListOf(LayeredVertex(Connector(LayeredVertex(from), LayeredVertex(to))))
-        while(chain.size < layerT - layerF - 1) {
-            val last = chain.last() // last is always Connector<V>, and last.to is always V (== to)
-            val lastX = (last.x as SumType.SumT2<Connector<V>>).value
-            val next = LayeredVertex(Connector(last, lastX.to))
-            lastX.to = next // reconnect
-            chain += next
+        }) { it1 ->
+            it1.to!!.same(other)
         }
+    }
+
+    private fun buildChain(from: V, to: V, layerF: Int, layerT: Int): List<Vert<V>> {
+        val first = Vert(from)
+        val last = Vert(to)
+        val chain = List(layerT - layerF - 1) { Vert(Conn<V>(null, null)) }
+
+        chain.forEachIndexed { i, v ->
+            if(i == 0) (v.x.asT2).from = first
+            else (v.x.asT2).from = chain[i - 1]
+
+            if(i == chain.size - 1) (v.x.asT2).to = last
+            else (v.x.asT2).to = chain[i + 1]
+        }
+
         return chain
     }
 
@@ -190,7 +187,11 @@ class PseudoForestLayout<V, E>(
                 println("   - Visiting $vertex (layer $layer), path=$onPath, deps=$dep")
 
                 val succLayer = layer + 1
-                _graph.successors(vertex).forEach { (succ, _) ->
+                _graph.successors(vertex).forEach { (succ, edge) ->
+                    if(ignoreInLayout(edge)) {
+                        println("     - Ignoring edge $edge for layout")
+                        return@forEach
+                    }
                     if (succ in onPath) return@forEach
                     dep += succ
 
@@ -278,7 +279,7 @@ class PseudoForestLayout<V, E>(
                 // Put each vertex in a list by layer
                 val layered = List(layerCount) { layer ->
                     sub.mapNotNull {
-                        if(layers[it]?.first == layer) realVertex(it)
+                        if(layers[it]?.first == layer) Vert(it)
                         else null
                     }.toMutableList()
                 }
@@ -317,7 +318,7 @@ class PseudoForestLayout<V, E>(
                 // Layer-by-layer, assign x slots (not yet positions)
                 for(i in 1 until layered.size) {
                     // Barycenter heuristic: average of parents' slots
-                    val heuristic = { v: LayeredVertex<V> ->
+                    val heuristic = { v: Vert<V> ->
                         val parents = layered[i - 1].mapIndexedNotNull { idx, p -> if(p.directParentOf(v, _graph)) idx.toFloat() else null }
                         parents.sum() / parents.size
                     }
