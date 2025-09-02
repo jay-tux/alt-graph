@@ -18,4 +18,12 @@ data class GSize(var width: Float, var height: Float)
  * @property x the x coordinate
  * @property y the y coordinate
  */
-data class GPoint(var x: Float, var y: Float)
+data class GPoint(var x: Float, var y: Float) {
+    /**
+     * Adds two points component-wise.
+     *
+     * @param other the other point to add
+     * @return a new point representing the sum of this point and [other]
+     */
+    operator fun plus(other: GPoint): GPoint = GPoint(x + other.x, y + other.y)
+}

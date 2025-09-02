@@ -59,6 +59,8 @@ sealed class SumType<out T1, out T2> {
         is SumT2 -> onT2(value)
     }
 
+    override fun toString(): String = fold({ it.toString() }) { it.toString() }
+
     companion object {
         /**
          * Constructs a [SumType] holding a `T1`.

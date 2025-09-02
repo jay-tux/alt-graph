@@ -2,7 +2,7 @@ plugins {
     kotlin("jvm") version "2.2.0"
 }
 
-group = "be.topl.phoenix-intellij"
+group = "com.jaytux.altgraph"
 version = "1.0-SNAPSHOT"
 
 repositories {

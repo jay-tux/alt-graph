@@ -96,11 +96,13 @@ class PseudoForestLayout<V, E>(
         }
 
         try {
+            println("Took lock in ${Exception().stackTrace.first()}")
             val x = block()
             _lock.store(false) // unlock after operation
             return x
         }
         finally {
+            println("Releasing lock in ${Exception().stackTrace.first()}")
             _lock.store(false) // we can safely unlock
         }
     }
@@ -166,7 +168,9 @@ class PseudoForestLayout<V, E>(
     }
 
     override fun compute() {
+        println("Acquiring lock")
         locked {
+            print("Starting layouting")
             _positions.clear()
 
             // Assign a layer to each vertex by traversing depth-first and ignoring back-edges.
@@ -178,17 +182,22 @@ class PseudoForestLayout<V, E>(
             val layers = mutableMapOf<V, Pair<Int, MutableSet<V>>>()
             val queue = ArrayDeque<Pair<V, Set<V>>>(roots.size * 2)
             queue.addAll(roots.map { it to emptySet() })
+            println(" - Computing layers from roots: $roots")
 
             while (!queue.isEmpty()) {
                 val (vertex, onPath) = queue.removeFirst()
                 val (layer, dep) = layers.getOrPut(vertex) { 0 to mutableSetOf() }
+                println("   - Visiting $vertex (layer $layer), path=$onPath, deps=$dep")
 
                 val succLayer = layer + 1
                 _graph.successors(vertex).forEach { (succ, _) ->
+                    if (succ in onPath) return@forEach
                     dep += succ
 
-                    if (succ in onPath) return@forEach
                     layers[succ]?.let { (l, sDep) ->
+                        println("     - Successor $succ already had layer $l (might be increased, along with its dependents)")
+                        dep += sDep
+
                         val delta = succLayer - l
                         if (delta > 0) {
                             layers[succ] = succLayer to (sDep)
@@ -197,17 +206,26 @@ class PseudoForestLayout<V, E>(
                                     ?: (succLayer to mutableSetOf())
                             }
                         }
+                    } ?: run {
+                        layers[succ] = succLayer to mutableSetOf()
                     }
+                    println("     - Adding successor to queue: $succ (layer: ${layers[succ]?.first})")
                     queue.addLast(succ to onPath + vertex)
                 }
+
+                // ensure dependents are always up to date
+                layers.values.filter { it.second.contains(vertex) }.forEach { (_, d) -> d.addAll(dep) }
             }
+            println(" - Assigned layers:")
+            layers.forEach { (v, p) -> println("   - Vertex $v: layer ${p.first}, dependents: ${p.second}") }
 
             // Cache node sizes
             val vertexSizes = layers.mapValues { (v, _) -> _vertexSize(v).let { it.fullSize() to it.vCenterInBox() } }
 
             // Compute layer y positions (and thus the bounding box height).
-            val layerCount = layers.maxOf { it.value.first }
+            val layerCount = layers.maxOf { it.value.first } + 1
             val layerHeights = MutableList(layerCount) { 0.0f }
+            println(" - Have $layerCount layers")
 
             var minOffset = Float.POSITIVE_INFINITY
             var maxOffset = Float.NEGATIVE_INFINITY
@@ -230,9 +248,17 @@ class PseudoForestLayout<V, E>(
                 y
             }
 
+            println(" - Layer measurements: (height, y) = ${(layerHeights zip layerY)}")
+            println(" - Layers with nodes:")
+            for(i in 0 until layerCount) {
+                val verts = layers.filter { it.value.first == i }.keys
+                println("   - Layer $i: $verts")
+            }
+
             // Compute disjoint graphs
             val disjoint = roots.fold(listOf<Set<V>>()) { acc, root ->
                 val reachable = layers[root]?.second?.toMutableSet() ?: return@fold acc
+                reachable += root
 
                 val dedup = acc.mapNotNull { other ->
                     val inter = reachable intersect other
@@ -248,6 +274,7 @@ class PseudoForestLayout<V, E>(
             }
             var currentXZero = 0.0f
             disjoint.forEach { sub ->
+                println(" - Layouting disjoint subgraph: $sub")
                 // Put each vertex in a list by layer
                 val layered = List(layerCount) { layer ->
                     sub.mapNotNull {
@@ -255,6 +282,9 @@ class PseudoForestLayout<V, E>(
                         else null
                     }.toMutableList()
                 }
+
+                println("   - Initial layered vertices:")
+                layered.forEachIndexed { idx, list -> println("     - Layer $idx: $list") }
 
                 // Break up multi-layer edges with dummy nodes
                 layered.forEachIndexed { idx, list ->
@@ -275,6 +305,15 @@ class PseudoForestLayout<V, E>(
                 }
 
                 val layerWidths = MutableList(layerCount) { -horizontalMargin } // avoid double adding margin on 1st node
+
+                // Layout roots
+                layered[0].forEach { root ->
+                    root.x.fold({ node ->
+                        val w = vertexSizes[node]!!.first.width
+                        layerWidths[0] += w + horizontalMargin
+                    }) {}
+                }
+
                 // Layer-by-layer, assign x slots (not yet positions)
                 for(i in 1 until layered.size) {
                     // Barycenter heuristic: average of parents' slots
@@ -299,11 +338,13 @@ class PseudoForestLayout<V, E>(
 
                 // Assign x positions
                 layered.forEachIndexed { idx, layer ->
+                    println("   - Positioning layer $idx")
                     var currentX = currentXZero + (maxWidth - layerWidths[idx]) / 2
                     layer.forEach { v ->
                         v.x.fold({ node ->
                             val offset = vertexSizes[node]!!.second
                             _positions[node] = GPoint(x = currentX + offset.x, y = layerY[idx] + offset.y)
+                            println("     - Put vertex $node at ${_positions[node]}")
                             currentX += vertexSizes[node]!!.first.width + horizontalMargin
                         }) { /* do nothing */ }
                     }
@@ -316,16 +357,16 @@ class PseudoForestLayout<V, E>(
             // Compute the bounding box
             // min x and y are 0
             _boundingBox = GSize(currentXZero - disjoinXMargin, layerY.last() + layerHeights.last() / 2 + offset)
+            println("Done layouting")
         }
+        println("Released lock")
     }
 
     override fun location(vertex: V): GPoint {
-        if(vertex !in _graph.vertices()) throw GraphException.vertexNotFound(vertex)
-        return locked {
-            _positions[vertex] ?: run {
-                compute()
-                _positions[vertex]!!
-            }
+        if (vertex !in _graph.vertices()) throw GraphException.vertexNotFound(vertex)
+        return _positions[vertex] ?: run {
+            compute()
+            _positions[vertex] ?: throw IllegalArgumentException("Vertex $vertex was not layout-ed: $_positions")
         }
     }
 
