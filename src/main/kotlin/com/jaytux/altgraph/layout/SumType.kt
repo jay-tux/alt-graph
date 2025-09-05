@@ -22,7 +22,7 @@ sealed class SumType<out T1, out T2> {
      */
     class SumT1<out T1>(val value: T1) : SumType<T1, Nothing>() {
         override fun equals(other: Any?): Boolean =
-            (other is SumT1<*> && value == other.value) //|| value == other
+            (other is SumT1<*> && value == other.value) || value == other
         override fun hashCode(): Int = value.hashCode()
     }
 
@@ -39,7 +39,7 @@ sealed class SumType<out T1, out T2> {
      */
     class SumT2<out T2>(val value: T2) : SumType<Nothing, T2>() {
         override fun equals(other: Any?): Boolean =
-            (other is SumT2<*> && value == other.value) //|| value == other
+            (other is SumT2<*> && value == other.value) || value == other
         override fun hashCode(): Int = value.hashCode()
     }
 

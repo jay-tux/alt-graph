@@ -43,10 +43,22 @@ class PseudoForestLayout<V, E>(
     var horizontalMargin: Float,
     var disjoinXMargin: Float,
     var interLayer: Float,
-    val ignoreInLayout: (E) -> Boolean = { false },
+    val ignoreInLayout: (E, LayoutPhase) -> Boolean = { _, _ -> false },
     vertexSize: (V) -> VertexSize
 ) : ILayout<V, E>
 {
+    /**
+     * An enum representing the different phases of the layout process where edges can be ignored.
+     * - [LAYERING]: during the layering phase, where back-edges are ignored to determine layers.
+     * - [DISJOINTS]: during the disjoint graph computation phase, where edges connecting disjoint subgraphs can be ignored.
+     * - [SLOT_ASSIGNMENT]: during the slot assignment phase, where certain edges may be ignored to optimize layout.
+     */
+    enum class LayoutPhase {
+        LAYERING,
+        DISJOINTS,
+        SLOT_ASSIGNMENT
+    }
+
     /**
      * A class representing data on the size of a vertex, including its label offset and size.
      *
@@ -124,6 +136,7 @@ class PseudoForestLayout<V, E>(
 
         override fun equals(other: Any?): Boolean = other is Conn<*> && other._id == _id
         override fun hashCode(): Int = _id.hashCode()
+        override fun toString(): String = "C[${from?.x?.fold({ it.toString() }) { "C" } ?: "null"}->${to?.x?.fold({ it.toString() }) { "C" } ?: "null"}@$_id]"
 
         companion object {
             private var _nextId = 0
@@ -133,6 +146,8 @@ class PseudoForestLayout<V, E>(
         constructor(x: V): this(x.sum1())
         constructor(x: Conn<V>): this(x.sum2())
 
+        override fun toString(): String = x.fold({ it.toString() }) { it.toString() }
+
         fun same(other: Vert<V>) = x.fold({ it1 ->
             other.x.fold({ it2 -> it1 == it2 }) { false }
         }) { it1 ->
@@ -141,7 +156,8 @@ class PseudoForestLayout<V, E>(
 
         fun directParentOf(other: Vert<V>, graph: IGraph<V, *>): Boolean = x.fold({ it1 ->
             other.x.fold({ it2 -> graph.xToY(it1, it2) != null }) { it2 ->
-                it2.from == this
+                println("       - Checking direct parenthood between $it1 and dummy $it2 (${it2.from}): ${it2.from?.x == it1}")
+                it2.from?.x == it1
             }
         }) { it1 ->
             it1.to!!.same(other)
@@ -161,7 +177,58 @@ class PseudoForestLayout<V, E>(
             else (v.x.asT2).to = chain[i + 1]
         }
 
+        println("     - Breaking edge $from -> $to with chain: $chain")
         return chain
+    }
+
+    private fun reachableFrom(start: V, phase: LayoutPhase): Set<V> {
+        val seen = mutableSetOf<V>()
+        val queue = ArrayDeque<V>()
+        queue.add(start)
+
+        while(!queue.isEmpty()) {
+            val v = queue.removeFirst()
+            if(seen.add(v)) {
+                _graph.successors(v).forEach { (succ, edge) ->
+                    if(ignoreInLayout(edge, phase)) return@forEach
+                    if(succ !in seen) queue.addLast(succ)
+                }
+            }
+        }
+
+        return seen
+    }
+
+    private fun computeCrossings(lTop: List<Vert<V>>, lBot: List<Vert<V>>, edges: List<Pair<Vert<V>, Vert<V>>>): Int {
+        var count = 0
+
+        println("     - Computing crossings between layers:")
+        println("       - Top: $lTop")
+        println("       - Bot: $lBot")
+        println("       - Edges: $edges")
+
+        val conns = edges.map { (top, bot) -> lTop.indexOf(top) to lBot.indexOf(bot) }.sortedWith { (t1, b1), (t2, b2) ->
+            if (t1 != t2) t1 - t2
+            else b1 - b2
+        }
+        println("       - Connections (by index): $conns")
+
+        conns.forEachIndexed { i, conn ->
+            for(j in i + 1 until conns.size) {
+                val other = conns[j]
+
+                if(conn.first == other.first || conn.second == other.second) continue // shared vertex -> cannot cross
+
+                val topFirst = conn.first < other.first
+                val botFirst = conn.second < other.second
+
+                if(topFirst != botFirst) {
+                    println("         - Crossing between ${lTop[conn.first]}->${lBot[conn.second]} and ${lTop[other.first]}->${lBot[other.second]}")
+                    count++
+                }
+            }
+        }
+        return count
     }
 
     override fun compute() {
@@ -188,7 +255,7 @@ class PseudoForestLayout<V, E>(
 
                 val succLayer = layer + 1
                 _graph.successors(vertex).forEach { (succ, edge) ->
-                    if(ignoreInLayout(edge)) {
+                    if(ignoreInLayout(edge, LayoutPhase.LAYERING)) {
                         println("     - Ignoring edge $edge for layout")
                         return@forEach
                     }
@@ -258,9 +325,7 @@ class PseudoForestLayout<V, E>(
 
             // Compute disjoint graphs
             val disjoint = roots.fold(listOf<Set<V>>()) { acc, root ->
-                val reachable = layers[root]?.second?.toMutableSet() ?: return@fold acc
-                reachable += root
-
+                val reachable = reachableFrom(root, LayoutPhase.DISJOINTS).toMutableSet()
                 val dedup = acc.mapNotNull { other ->
                     val inter = reachable intersect other
                     if(inter.isEmpty()) other // fully disjoint -> keep
@@ -300,6 +365,12 @@ class PseudoForestLayout<V, E>(
                                         layered[idx + offset + 1] += dummy
                                     }
                                 }
+                                else if(otherLayer < idx - 1) {
+                                    val chain = buildChain(other, node, otherLayer, idx)
+                                    chain.forEachIndexed { offset, dummy ->
+                                        layered[otherLayer + offset + 1] += dummy
+                                    }
+                                }
                             }
                         }) {} // do nothing on dummy nodes
                     }
@@ -336,6 +407,29 @@ class PseudoForestLayout<V, E>(
                 val maxWidth = layerWidths.max()
 
                 // TODO: do some reorderings to minimize #crossings?
+                println("   - Optimizing slot assignments")
+                layered.forEachIndexed { idx, list ->
+                    println("     - Layer $idx: $list")
+                }
+
+                val edges = mutableListOf<MutableList<Pair<Vert<V>, Vert<V>>>>()
+                val crossings = mutableListOf<Int>()
+                for(i in 1 until layered.size) {
+                    edges.add(mutableListOf())
+                    val current = edges[i - 1]
+
+                    layered[i].forEach { vBot ->
+                        val forVBot = layered[i - 1].filter {
+                            println("       - Checking edge between $it and $vBot: ${it.directParentOf(vBot, _graph)} || ${vBot.directParentOf(it, _graph)}")
+                            it.directParentOf(vBot, _graph) || vBot.directParentOf(it, _graph)
+                        }.map { it to vBot }
+                        current.addAll(forVBot)
+                    }
+
+                    val c = computeCrossings(layered[i - 1], layered[i], current)
+                    crossings.add(c)
+                    println("     - Connections between layer ${i - 1} and $i have $c crossings")
+                }
 
                 // Assign x positions
                 layered.forEachIndexed { idx, layer ->
